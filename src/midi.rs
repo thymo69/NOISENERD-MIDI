@@ -128,3 +128,38 @@ pub fn melody_to_smf(pattern: &MelodyPattern, bpm: f32, positions: &[f32; 4], na
         .collect();
     notes_to_smf(&notes, MELODY_CHANNEL, bpm, step_tick(pattern.steps(), &STRAIGHT), name)
 }
+
+/// Write one MIDI file per part that has notes, as `<name>-drums.mid`,
+/// `<name>-bass.mid` and `<name>-melody.mid` in `dir`. Returns the files.
+pub fn write_parts(
+    dir: &std::path::Path,
+    name: &str,
+    drums: &DrumPattern,
+    bass: &BassPattern,
+    melody: &MelodyPattern,
+    bpm: f32,
+    positions: &[f32; 4],
+) -> std::io::Result<Vec<std::path::PathBuf>> {
+    let name: String = name
+        .chars()
+        .map(|c| if c.is_alphanumeric() || " -_".contains(c) { c } else { '_' })
+        .collect();
+    let name = if name.trim().is_empty() { "noisenerd" } else { name.trim() };
+    let mut parts = Vec::new();
+    if drums.cells.iter().any(|c| c.iter().any(Option::is_some)) {
+        parts.push(("drums", drums_to_smf(drums, bpm, positions, "NoiseNerd drums")));
+    }
+    if !bass.notes().is_empty() {
+        parts.push(("bass", bass_to_smf(bass, bpm, positions, "NoiseNerd bass")));
+    }
+    if !melody.notes().is_empty() {
+        parts.push(("melody", melody_to_smf(melody, bpm, positions, "NoiseNerd melody")));
+    }
+    let mut files = Vec::new();
+    for (part, bytes) in parts {
+        let f = dir.join(format!("{name}-{part}.mid"));
+        std::fs::write(&f, bytes)?;
+        files.push(f);
+    }
+    Ok(files)
+}

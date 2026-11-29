@@ -130,6 +130,8 @@ struct DrumView {
     length: usize,
     /// Write MIDI on a straight grid (no swing).
     midi_straight: bool,
+    /// Show the NerdSEQ tracker view instead of the MIDI grid.
+    tracker: bool,
 }
 
 impl DrumView {
@@ -546,6 +548,53 @@ impl App {
         };
 
         ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("VIEW").monospace().color(ACCENT));
+            ui.selectable_value(&mut view.tracker, false, "MIDI grid");
+            ui.selectable_value(&mut view.tracker, true, "NerdSEQ tracker");
+        });
+        if !view.tracker {
+            ui.add_space(6.0);
+            draw_drum_roll(ui, &pattern);
+            ui.add_space(4.0);
+            let bass_notes: Vec<_> = bass_pattern.notes().iter().map(|n| (n.step, n.len, n.midi, n.velocity)).collect();
+            draw_roll(ui, "BASS", BASS, &bass_notes, bass_pattern.steps());
+            ui.add_space(4.0);
+            let mel_notes: Vec<_> = melody_pattern.notes().iter().map(|n| (n.step, n.len, n.midi, n.velocity)).collect();
+            draw_roll(ui, "MELODY", MELODY, &mel_notes, melody_pattern.steps());
+            ui.add_space(8.0);
+            let positions = if view.midi_straight { [0.0, 0.25, 0.5, 0.75] } else { d.beat_positions };
+            let bpm = a.tempo.as_ref().map(|t| t.bpm).unwrap_or(120.0);
+            let mut save: Option<bool> = None;
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("MIDI FILES").monospace().color(ACCENT));
+                if ui.button("Save this pattern…").on_hover_text("One .mid file per part, for the bars shown").clicked() {
+                    save = Some(false);
+                }
+                if ui.button("Save whole song…").on_hover_text("One .mid file per part, for the whole song").clicked() {
+                    save = Some(true);
+                }
+                ui.checkbox(&mut view.midi_straight, "Straight grid (no swing)");
+            });
+            ui.label(RichText::new("Writes one file per part found: name-drums.mid (channel 10, GM kick 36, snare 38, closed hat 42, open hat 46), name-bass.mid (channel 1) and name-melody.mid (channel 2, chords included). Parts with no notes are skipped.").weak());
+            ui.label(RichText::new("Grid: one column per 16th step, bars and beats marked. Brighter notes are louder (velocity). Point at a note to see it.").weak());
+            if let Some(whole) = save
+                && let Some(dir) = rfd::FileDialog::new().pick_folder()
+            {
+                let (dp, bp, mp, tag) = if whole {
+                    (d.bar_range(0, total_bars), bass_grid.bar_range(0, bass_grid.bars), melody_grid.bar_range(0, melody_grid.bars), "song")
+                } else {
+                    (pattern.clone(), bass_pattern.clone(), melody_pattern.clone(), "loop")
+                };
+                let stem = loaded_name.rsplit_once('.').map_or(loaded_name.as_str(), |(s, _)| s);
+                self.status = match midi::write_parts(&dir, &format!("{stem}-{tag}"), &dp, &bp, &mp, bpm, &positions) {
+                    Ok(f) if f.is_empty() => "No notes to save.".into(),
+                    Ok(f) => format!("Saved {} MIDI file(s) in {}", f.len(), dir.display()),
+                    Err(e) => format!("Error: cannot save MIDI: {e}"),
+                };
+            }
+            return;
+        }
         ui.horizontal_top(|ui| {
             draw_tracker(ui, &pattern, &groove);
             ui.add_space(6.0);
@@ -720,6 +769,122 @@ impl App {
                 ui.label(RichText::new("Drums: trigger lanes 1-4 (kick, snare, closed hat, open hat). Bass: note, gate in the trigger column, velocity in the MOD column. Melody: MIDI track, notes and velocities in columns 1-4. BPM is rounded to a whole number.").weak());
             });
         });
+    }
+}
+
+const ROLL_GUTTER: f32 = 48.0;
+const ROLL_HEADER: f32 = 16.0;
+
+/// MIDI grid background: one row per label (top row first, `true` = darker
+/// row, a black key), a line per 16th step, beats and bars marked, bar
+/// numbers in hex. Returns the response, painter and step width.
+fn roll_canvas(
+    ui: &mut egui::Ui,
+    title: &str,
+    color: Color32,
+    labels: &[(String, bool)],
+    row_h: f32,
+    steps: usize,
+) -> (egui::Response, egui::Painter, f32) {
+    let width = ui.available_width().max(240.0);
+    let size = Vec2::new(width, ROLL_HEADER + row_h * labels.len() as f32);
+    let (resp, painter) = ui.allocate_painter(size, Sense::hover());
+    let r = resp.rect;
+    painter.rect_filled(r, 4.0, Color32::from_gray(16));
+    let steps = steps.max(1);
+    let step_w = (width - ROLL_GUTTER) / steps as f32;
+    let font = FontId::monospace(11.0);
+    for (i, (label, dark)) in labels.iter().enumerate() {
+        let y = r.top() + ROLL_HEADER + row_h * i as f32;
+        if *dark {
+            let row = Rect::from_min_size(Pos2::new(r.left() + ROLL_GUTTER, y), Vec2::new(width - ROLL_GUTTER, row_h));
+            painter.rect_filled(row, 0.0, Color32::from_gray(10));
+        }
+        let c = if *dark { Color32::from_gray(100) } else { Color32::from_gray(170) };
+        painter.text(Pos2::new(r.left() + 4.0, y + row_h * 0.5), Align2::LEFT_CENTER, label, font.clone(), c);
+    }
+    for s in 0..=steps {
+        let x = r.left() + ROLL_GUTTER + step_w * s as f32;
+        let c = match s {
+            _ if s % 16 == 0 => BEAT.gamma_multiply(0.7),
+            _ if s % 4 == 0 => Color32::from_gray(60),
+            _ => Color32::from_gray(30),
+        };
+        painter.line_segment([Pos2::new(x, r.top() + ROLL_HEADER), Pos2::new(x, r.bottom())], Stroke::new(1.0, c));
+        if s % 16 == 0 && s < steps {
+            painter.text(Pos2::new(x + 3.0, r.top() + ROLL_HEADER * 0.5), Align2::LEFT_CENTER, format!("{:02X}", s / 16), font.clone(), BEAT);
+        }
+    }
+    painter.text(Pos2::new(r.left() + 4.0, r.top() + ROLL_HEADER * 0.5), Align2::LEFT_CENTER, title, font, color);
+    (resp, painter, step_w)
+}
+
+/// One note block: brighter = louder, with the velocity in hex if it fits.
+/// Returns true if `hover` is inside it.
+fn roll_note(painter: &egui::Painter, rect: Rect, color: Color32, velocity: u8, hover: Option<Pos2>) -> bool {
+    painter.rect_filled(rect, 2.0, color.gamma_multiply(0.25 + 0.75 * velocity as f32 / 127.0));
+    if rect.width() >= 22.0 && rect.height() >= 10.0 {
+        painter.text(rect.left_center() + Vec2::new(3.0, 0.0), Align2::LEFT_CENTER, format!("{velocity:02X}"), FontId::monospace(10.0), Color32::BLACK);
+    }
+    hover.is_some_and(|p| rect.contains(p))
+}
+
+/// Drum MIDI grid: one row per drum (GM note), one block per hit.
+fn draw_drum_roll(ui: &mut egui::Ui, p: &DrumPattern) {
+    let row_h = 18.0;
+    let labels: Vec<(String, bool)> = LANES.iter().map(|l| (format!("{} {}", l.label(), l.gm_note()), false)).collect();
+    let (resp, painter, step_w) = roll_canvas(ui, "DRUMS", LANE_COLORS[0], &labels, row_h, p.steps());
+    let r = resp.rect;
+    let hover = resp.hover_pos();
+    let mut tip = None;
+    for (step, cell) in p.cells.iter().enumerate() {
+        for (i, lane) in LANES.iter().enumerate() {
+            let Some(v) = cell[lane.index()] else { continue };
+            let x = r.left() + ROLL_GUTTER + step_w * step as f32;
+            let y = r.top() + ROLL_HEADER + row_h * i as f32;
+            let rect = Rect::from_min_size(Pos2::new(x + 1.0, y + 2.0), Vec2::new((step_w - 2.0).max(2.0), row_h - 4.0));
+            if roll_note(&painter, rect, LANE_COLORS[i], v, hover) {
+                let n = p.counts.get(step).map_or(1, |c| c[lane.index()]);
+                let roll = if n >= 2 { format!(", roll ×{n}") } else { String::new() };
+                tip = Some(format!("{} (note {}) · step {step:02X} · velocity {v:02X} ({v}){roll}", lane.label(), lane.gm_note()));
+            }
+        }
+    }
+    if let Some(t) = tip {
+        resp.on_hover_text_at_pointer(t);
+    }
+}
+
+/// Piano-roll MIDI grid: one row per pitch (highest on top), one block per
+/// note `(step, length in steps, MIDI note, velocity)`.
+fn draw_roll(ui: &mut egui::Ui, title: &str, color: Color32, notes: &[(usize, usize, u8, u8)], steps: usize) {
+    let (mut lo, mut hi) = notes.iter().fold((u8::MAX, 0u8), |(lo, hi), n| (lo.min(n.2), hi.max(n.2)));
+    if notes.is_empty() {
+        (lo, hi) = (48, 60);
+    }
+    lo = lo.saturating_sub(1);
+    hi = hi.saturating_add(1).min(127).max(lo + 12);
+    let rows = (hi - lo + 1) as usize;
+    let row_h = if rows > 36 { 9.0 } else { 12.0 };
+    let labels: Vec<(String, bool)> = (lo..=hi)
+        .rev()
+        .map(|m| (note_name(m).to_string(), matches!(m % 12, 1 | 3 | 6 | 8 | 10)))
+        .collect();
+    let title = if notes.is_empty() { format!("{title} (no notes)") } else { title.to_string() };
+    let (resp, painter, step_w) = roll_canvas(ui, &title, color, &labels, row_h, steps);
+    let r = resp.rect;
+    let hover = resp.hover_pos();
+    let mut tip = None;
+    for &(step, len, midi, v) in notes {
+        let x = r.left() + ROLL_GUTTER + step_w * step as f32;
+        let y = r.top() + ROLL_HEADER + row_h * (hi - midi) as f32;
+        let rect = Rect::from_min_size(Pos2::new(x + 1.0, y + 1.0), Vec2::new((step_w * len.max(1) as f32 - 2.0).max(2.0), row_h - 2.0));
+        if roll_note(&painter, rect, color, v, hover) {
+            tip = Some(format!("{} (note {midi}) · step {step:02X} · {len} step(s) · velocity {v:02X} ({v})", note_name(midi)));
+        }
+    }
+    if let Some(t) = tip {
+        resp.on_hover_text_at_pointer(t);
     }
 }
 

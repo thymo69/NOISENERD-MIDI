@@ -2,8 +2,9 @@
 //!
 //! `noisenerd-cli <audio file> --out <folder>` runs the full system as the
 //! GUI does with "Isolate parts" on (Demucs, then drums, bass, key and
-//! melody) and writes a NerdSEQ project (whole song, 2-bar patterns) and
-//! MIDI files for drums, bass and melody into the folder.
+//! melody) and writes one MIDI file per part found (drums, bass, melody)
+//! into the folder. Add `--nrd` to also write a NerdSEQ project (whole song,
+//! 2-bar patterns).
 
 use std::path::PathBuf;
 
@@ -16,7 +17,7 @@ use noisenerd::audio;
 fn main() -> anyhow::Result<()> {
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     let Some(path) = args.get(1).map(PathBuf::from) else {
-        eprintln!("usage: noisenerd-cli <audio file> [--out <folder>]");
+        eprintln!("usage: noisenerd-cli <audio file> [--out <folder> [--nrd]]");
         std::process::exit(2);
     };
     if let Some(i) = args.iter().position(|a| a == "--out") {
@@ -24,7 +25,7 @@ fn main() -> anyhow::Result<()> {
             eprintln!("--out needs a folder");
             std::process::exit(2);
         };
-        return full(&path, &out);
+        return full(&path, &out, args.iter().any(|a| a == "--nrd"));
     }
     let clip = audio::load_file(&path)?;
     println!(
@@ -126,7 +127,7 @@ fn main() -> anyhow::Result<()> {
 }
 
 /// The whole system, as the GUI with "Isolate parts" on.
-fn full(path: &std::path::Path, out: &std::path::Path) -> anyhow::Result<()> {
+fn full(path: &std::path::Path, out: &std::path::Path, nrd: bool) -> anyhow::Result<()> {
     use noisenerd::export::{self, Song};
     use noisenerd::midi;
     use noisenerd::separate::{self, Progress, Separator};
@@ -231,28 +232,24 @@ fn full(path: &std::path::Path, out: &std::path::Path) -> anyhow::Result<()> {
 
     std::fs::create_dir_all(out)?;
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let rows = d.bars().div_ceil(2);
-    let song = Song {
-        drums: (0..rows).map(|i| d.bar_range(i * 2, 2)).collect(),
-        bass: (0..rows).map(|i| bass_grid.bar_range(i * 2, 2)).collect(),
-        melody: (0..rows).map(|i| mel_grid.bar_range(i * 2, 2)).collect(),
-        bpm: t.bpm,
-        groove,
-    };
-    let (proj, report) = export::build(&export::default_template(), &song)?;
-    let nrd = out.join(export::file_name(&stem, t.bpm));
-    std::fs::write(&nrd, proj.to_bytes())?;
-    println!("wrote {}: {}", nrd.display(), report.summary());
     let pos = d.beat_positions;
-    let files = [
-        ("drums", midi::drums_to_smf(&d.bar_range(0, d.bars()), t.bpm, &pos, "NoiseNerd drums")),
-        ("bass", midi::bass_to_smf(&bass_grid.bar_range(0, bass_grid.bars), t.bpm, &pos, "NoiseNerd bass")),
-        ("melody", midi::melody_to_smf(&mel_grid.bar_range(0, mel_grid.bars), t.bpm, &pos, "NoiseNerd melody")),
-    ];
-    for (part, bytes) in files {
-        let f = out.join(format!("{stem}-{part}.mid"));
-        std::fs::write(&f, bytes)?;
+    let (dp, bp, mp) = (d.bar_range(0, d.bars()), bass_grid.bar_range(0, bass_grid.bars), mel_grid.bar_range(0, mel_grid.bars));
+    for f in midi::write_parts(out, &stem, &dp, &bp, &mp, t.bpm, &pos)? {
         println!("wrote {}", f.display());
+    }
+    if nrd {
+        let rows = d.bars().div_ceil(2);
+        let song = Song {
+            drums: (0..rows).map(|i| d.bar_range(i * 2, 2)).collect(),
+            bass: (0..rows).map(|i| bass_grid.bar_range(i * 2, 2)).collect(),
+            melody: (0..rows).map(|i| mel_grid.bar_range(i * 2, 2)).collect(),
+            bpm: t.bpm,
+            groove,
+        };
+        let (proj, report) = export::build(&export::default_template(), &song)?;
+        let f = out.join(export::file_name(&stem, t.bpm));
+        std::fs::write(&f, proj.to_bytes())?;
+        println!("wrote {}: {}", f.display(), report.summary());
     }
     println!("done in {:.0} s", t0.elapsed().as_secs_f32());
     Ok(())

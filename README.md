@@ -108,10 +108,19 @@ Below the tempo results is the **DRUMS + BASS + MELODY** section:
 - If the bass is tuned away from A440 (more than 10 cents), the tuning
   shows below the help text.
 - **Shift bar start**: use it if row 00 is not beat 1 of the bar.
-- **MIDI**, for drums and for bass: **This pattern…** or **Whole song…**.
-  Drums are on channel 10 with General MIDI notes (kick 36, snare 38, closed
-  hat 42, open hat 46). Bass is on channel 1, melody on channel 2. The swing is in the note
-  timing, unless you tick **Straight grid**.
+- **View**: **MIDI grid** (the default) or **NerdSEQ tracker**. The MIDI
+  grid is a piano roll for each part: drums (one row per drum, with its GM
+  note), bass and melody (one row per pitch, highest on top). Columns are
+  16th steps, with bar numbers in hex. Brighter blocks are louder; the
+  velocity shows in hex on the block. Point at a block to see the note,
+  step, length and velocity. The tracker view is the NerdSEQ-style grid
+  below, with the .NRD export.
+- **MIDI files**: **Save this pattern…** or **Save whole song…**, then pick a
+  folder. The app writes one `.mid` file per part it found:
+  `name-drums.mid` (channel 10, General MIDI kick 36, snare 38, closed
+  hat 42, open hat 46), `name-bass.mid` (channel 1) and `name-melody.mid`
+  (channel 2, chords included). Parts with no notes are skipped. The swing
+  is in the note timing, unless you tick **Straight grid**.
 - The waveform shows each drum hit as a small coloured mark along the
   bottom (kick red, snare blue, closed hat green, open hat purple).
 
